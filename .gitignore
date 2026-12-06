@@ -45,3 +45,33 @@ next-env.d.ts
 # Ignore SQL dumps to prevent sensitive data leaks
 /database/init/*.sql
 !/database/init/.gitkeep
+
+# ===== Tugas akhir / artifact di luar project (jangan ikut push) =====
+
+# Word/Office temporary files
+~$*
+*.tmp
+*.bak
+
+# Proposal / laporan tugas akhir (.docx/.pdf draft)
+*.docx
+*.pdf
+/Proposal Alif.docx
+/Proposal Alif Bab 2 dan 3.docx
+
+# kuisioner / diagram / proposal drafts
+docs/draft_kuisioner_evaluasi_ai.md
+docs/prompt_usecase_diagram_sidata.md
+docs/prompt_flowchart_arsitektur_ai_sidata.md
+docs/prompt_usecase_diagram_sidata.md
+docs/diagram_usecase_sidata.puml
+*.puml
+**/*kuisioner*
+**/*kuisoner*
+**/*diagram*
+
+# scratch proposal working files (scratch/* tracked tetap aman; ini cuma subfolder)
+scratch/proposal/
+
+# generated docx restore scaffolding
+/docx_restore/

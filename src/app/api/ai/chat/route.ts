@@ -46,6 +46,11 @@ export const POST = withAuth(async (request: Request, sessionUser: any) => {
 
     const formData = await request.formData();
     const message = (formData.get('message') as string) || '';
+    const rawMode = ((formData.get('mode') as string) || '').toLowerCase();
+
+    // Deteksi provider lokal (Ollama) berdasarkan base URL
+    const isLocalProvider = /localhost|127\.0\.0\.1/i.test(process.env.AI_BASE_URL || '');
+    const mode: 'fast' | 'reasoning' = rawMode === 'reasoning' ? 'reasoning' : 'fast';
     const file = formData.get('file') as File | null;
     const sessionId = (formData.get('sessionId') as string) || user.username || 'default';
     
@@ -120,19 +125,42 @@ export const POST = withAuth(async (request: Request, sessionUser: any) => {
       }
     }
 
+    const MODE_CONFIG = {
+      fast: {
+        model: process.env.AI_MODEL_FAST || process.env.AI_MODEL || 'openai/gpt-4o-mini',
+        temperature: 0.2,
+        maxTokens: 1500,
+        maxDocChars: 4000,
+        historyTurns: 2,
+        instruction: 'MODE AKTIF: FAST (Mode Cepat).\nTUJUAN: Ekstraksi dan rangkuman instan dari dokumen.\nATURAN MODE INI:\n1. Jawab CEPAT dan LANGSUNG ke inti. Tanpa perkenalan, tanpa basa-basi.\n2. Fokus pada EKSTRAKSI: sebutkan angka, nama, tanggal, unit kerja, dan status penting apa adanya dalam bentuk poin atau tabel Markdown ringkas.\n3. Berikan RANGKUMAN 1-3 kalimat paling atas dengan judul "### Ringkasan".\n4. Jangan menguraikan langkah penalaran internal. Pendek dan padat.'
+      },
+      reasoning: {
+        model: process.env.AI_MODEL_REASONING || process.env.AI_MODEL || 'openai/gpt-4o-mini',
+        temperature: 0.5,
+        maxTokens: 4000,
+        maxDocChars: 12000,
+        historyTurns: 6,
+        instruction: 'MODE AKTIF: REASONING (Mode Penalaran Mendalam).\nTUJUAN: Analisis komprehensif dengan penalaran bertahap.\nATURAN MODE INI:\n1. Analisis SECARA MENYELURUH dan lintas potongan: hubungkan antar tabel, periode, unit kerja, serta anomali yang saling berkaitan.\n2. WAJIB memakai struktur jawaban berikut:\n   ### Ringkasan Eksekutif\n   ### Langkah Penalaran (Tahap 1, Tahap 2, dst. sertai angka yang melandasi tiap langkah)\n   ### Temuan Kunci\n   ### Anomali dan Risiko\n   ### Kesimpulan\n   ### Rekomendasi Tindakan\n3. Bandingkan data secara kuantitatif (selisih, persentase, rasio, tren antar periode) bila angka tersedia.\n4. Sourcing WAJIB: setiap temuan penting disebut sumbernya (nama sheet atau tabel, kolom, atau bagian dokumen tempat angka itu berada).'
+      }
+    } as const;
+
+    const activeMode = MODE_CONFIG[mode];
+
     let processedDocumentText = extractedTextFromFile;
-    if (processedDocumentText.length > 6000) {
-      processedDocumentText = processedDocumentText.slice(0, 6000) + '\n\n...[Sisa teks dipotong untuk menjaga performa]...';
+    if (processedDocumentText.length > activeMode.maxDocChars) {
+      processedDocumentText = processedDocumentText.slice(0, activeMode.maxDocChars) + '\n\n...[Sisa teks dipotong untuk menjaga performa]...';
     }
 
     let finalPrompt = message;
     if (processedDocumentText) {
-      finalPrompt = `[DOKUMEN TERLAMPIR: ${sanitizeFileName(fileNameUsed)}]\n=== ISI DOKUMEN/TEKS OCR ===\n${processedDocumentText}\n===================\n\n[PERTANYAAN USER]: ${message}\n\nTugasmu: Lakukan analisis tahap demi tahap.`;
+      finalPrompt = `[DOKUMEN TERLAMPIR: ${sanitizeFileName(fileNameUsed)}]\n=== ISI DOKUMEN/TEKS OCR ===\n${processedDocumentText}\n===================\n\n[PERTANYAAN USER]: ${message}\n\nTugasmu: ${mode === 'fast' ? 'Ekstrak informasi kunci dan berikan rangkuman singkat secara instan.' : 'Lakukan analisis komprehensif tahap demi tahap.'}`;
     }
 
-    const selectedModel = process.env.AI_MODEL || 'openai/gpt-4o-mini';
+    const selectedModel = activeMode.model;
     
     const systemPrompt = `Kamu adalah Asisten Analitik AI SIDATA Kementerian Keuangan. Kamu sangat teliti, kritis, dan berpatokan murni pada data.
+
+${activeMode.instruction}
 
 ATURAN MUTLAK ANALISIS DOKUMEN:
 1. BACA DENGAN TELITI: Jangan terburu-buru menyimpulkan. Analisis setiap baris, tabel, gambar, dan keterangan dalam dokumen terlampir.
@@ -144,12 +172,14 @@ BATASAN LINGKUP PERTANYAAN (WAJIB DITEGAKKAN):
 1. Kamu HANYA boleh menjawab pertanyaan yang berkaitan dengan Kementerian Keuangan SIDATA.
 2. Pertanyaan di luar lingkup tersebut (pekerjaan rumah, tugas sekolah/kuliah, hubungan asmara, makanan, recepti, pemrograman umum, hiburan, olahraga, berita umum, dsb.) TIDAK BOLEH dijawab.
 3. Jika pertanyaan di luar lingkup tersebut, jawab singkat dan tegas dalam Bahasa Indonesia:
-   "Maaf, saya hanya dapat membantu pertanyaan seputar Kementerian Keuangan dan sistem SIDATA."
+   "Maaf, saya hanya dapat membantu pertanyaan seputar Kementerian Keuangan."
 4. Jangan mengarang jawaban di luar lingkup tersebut, dan jangan memberi saran alternatif di luar topik.`;
 
     // Cek apakah ada gambar yang harus dikirim menggunakan format Multimodal (Vision API)
+    // Model lokal (Ollama) umumnya text-only; kirim gambar hanya ke provider cloud.
+    // Untuk lokal, OCR (tesseract) sudah mengekstrak teks dari gambar.
     let userMessageContent: any = finalPrompt;
-    if (imageBase64) {
+    if (imageBase64 && !isLocalProvider) {
       userMessageContent = [
         { type: "text", text: finalPrompt },
         { type: "image_url", image_url: { url: `data:${imageMimeType};base64,${imageBase64}` } }
@@ -158,26 +188,34 @@ BATASAN LINGKUP PERTANYAAN (WAJIB DITEGAKKAN):
 
     const openRouterMessages = [
       { role: 'system', content: systemPrompt },
-      ...history.slice(-2),
+      ...history.slice(-activeMode.historyTurns),
       { role: 'user', content: userMessageContent }
     ];
 
     let responseText = '';
-    const openRouterUrl = process.env.AI_BASE_URL || 'https://openrouter.ai/api/v1';
-    
+    const aiBaseUrl = process.env.AI_BASE_URL || 'https://openrouter.ai/api/v1';
+
+    // Header dinamis: Ollama (lokal) tidak butuh API key / header OpenRouter
+    const requestHeaders: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (process.env.AI_API_KEY) {
+      requestHeaders['Authorization'] = `Bearer ${process.env.AI_API_KEY}`;
+    }
+    if (!isLocalProvider) {
+      requestHeaders['HTTP-Referer'] = 'http://localhost:3000';
+      requestHeaders['X-Title'] = 'SIDATA App';
+    }
+
     try {
-      const aiResponse = await axios.post(`${openRouterUrl}/chat/completions`, {
+      const aiResponse = await axios.post(`${aiBaseUrl}/chat/completions`, {
         model: selectedModel,
         messages: openRouterMessages,
-        temperature: 0.3,
+        temperature: activeMode.temperature,
+        max_tokens: activeMode.maxTokens,
       }, {
-        headers: {
-          'Authorization': `Bearer ${process.env.AI_API_KEY}`,
-          'Content-Type': 'application/json',
-          'HTTP-Referer': 'http://localhost:3000', 
-          'X-Title': 'SIDATA App'
-        },
-        timeout: 900000 
+        headers: requestHeaders,
+        timeout: isLocalProvider ? 300000 : 900000
       });
 
       responseText = aiResponse.data.choices[0]?.message?.content || 'Tidak ada respon dari model.';
@@ -188,7 +226,7 @@ BATASAN LINGKUP PERTANYAAN (WAJIB DITEGAKKAN):
          throw new Error('API timeout melebihi waktu yang ditentukan.');
        }
        const errorMessage = aiError.response?.data?.error?.message || aiError.message;
-       throw new Error(`OpenRouter Error: ${errorMessage}`);
+       throw new Error(`${isLocalProvider ? 'Ollama (Lokal)' : 'OpenRouter'} Error: ${errorMessage}`);
     }
 
     return ApiResponse.success(responseText, 'AI assistant query executed successfully');

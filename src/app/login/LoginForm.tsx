@@ -33,12 +33,13 @@ export default function Login() {
     setErrorMsg('');
 
     try {
-      // Force switch to main database (MySQL/Postgres) on login
-      if (dbType === 'sandbox') {
-        setDbType('postgres');
+      // Pakai database sesuai mode yang aktif (sandbox kalau DB_DRIVER=sandbox)
+      const activeDbType = dbType === 'sandbox' ? 'sandbox' : 'postgres';
+      if (dbType !== activeDbType) {
+        setDbType(activeDbType);
       }
       
-      const headers = { ...getHeaders(), 'x-db-type': 'postgres' };
+      const headers = { ...getHeaders(), 'x-db-type': activeDbType };
       const res = await fetch('/api/auth/login', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...headers },
